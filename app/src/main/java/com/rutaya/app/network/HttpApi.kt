@@ -32,10 +32,12 @@ object HttpApi {
         path: String,
         body: JSONObject? = null,
         token: String? = null,
+        /** Espera máxima de la respuesta (ms); más larga para descargas grandes o si el servidor está dormido. */
+        timeoutMs: Int = READ_TIMEOUT_MS,
         parse: (Any?) -> T
     ): ApiResult<T> = withContext(Dispatchers.IO) {
         try {
-            ApiResult.Success(parse(send(method, path, body, token)))
+            ApiResult.Success(parse(send(method, path, body, token, timeoutMs)))
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiException) {
@@ -46,13 +48,13 @@ object HttpApi {
         }
     }
 
-    private fun send(method: String, path: String, body: JSONObject?, token: String?): Any? {
+    private fun send(method: String, path: String, body: JSONObject?, token: String?, timeoutMs: Int): Any? {
         var connection: HttpURLConnection? = null
         try {
             connection = URL(ApiConfig.API + path).openConnection(Proxy.NO_PROXY) as HttpURLConnection
             connection.requestMethod = method
             connection.connectTimeout = CONNECT_TIMEOUT_MS
-            connection.readTimeout = READ_TIMEOUT_MS
+            connection.readTimeout = timeoutMs
             connection.useCaches = false
             connection.setRequestProperty("Accept", "application/json")
             if (token != null) connection.setRequestProperty("Authorization", "Bearer $token")

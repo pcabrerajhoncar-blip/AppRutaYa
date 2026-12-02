@@ -27,7 +27,12 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.rutaya.app.model.RouteOption
-import com.rutaya.app.model.TripPlan
+import com.rutaya.app.model.Journey
+import com.rutaya.app.data.TransitRepository
+import com.rutaya.app.ui.screens.AllRoutesScreen
+import com.rutaya.app.ui.screens.NearbyStopsScreen
+import com.rutaya.app.ui.screens.RouteInfoScreen
+import com.rutaya.app.ui.screens.StopDetailScreen
 import com.rutaya.app.ui.screens.ActiveTripScreen
 import com.rutaya.app.ui.screens.FavoritesScreen
 import com.rutaya.app.ui.screens.HomeScreen
@@ -52,7 +57,11 @@ sealed interface Screen {
     data object Map : Screen
     data class PickPoint(val forOrigin: Boolean) : Screen
     data object Plans : Screen
-    data class LiveTrip(val plan: TripPlan, val sessionId: String) : Screen
+    data class LiveTrip(val journey: Journey, val sessionId: String) : Screen
+    data object NearbyStops : Screen
+    data class StopDetail(val stopId: Int) : Screen
+    data class RouteInfo(val routeId: Int, val highlightStopId: Int? = null) : Screen
+    data object AllRoutes : Screen
     data object Auth : Screen
     data object Settings : Screen
     data object Places : Screen
@@ -94,6 +103,12 @@ fun RutaYaApp(vm: AppViewModel = viewModel()) {
         if (!LocalNetworkAccess.isGranted(context)) networkLauncher.launch(LocalNetworkAccess.PERMISSION)
     }
 
+    // Rutas guardadas en el teléfono: se cargan al abrir y se actualizan si el servidor tiene una versión nueva.
+    LaunchedEffect(Unit) {
+        TransitRepository.loadLocal()
+        TransitRepository.sync()
+    }
+
     if (!AppSettings.onboardingDone) {
         OnboardingScreen(onFinish = { AppSettings.finishOnboarding() })
         return
@@ -116,7 +131,9 @@ fun RutaYaApp(vm: AppViewModel = viewModel()) {
                         onOpenSecurity = { vm.tab = MainTab.SEGURIDAD },
                         onOpenHistory = { vm.tab = MainTab.VIAJES },
                         onPickOnMap = { forOrigin -> vm.push(Screen.PickPoint(forOrigin)) },
-                        onPlansReady = { vm.push(Screen.Plans) }
+                        onPlansReady = { vm.push(Screen.Plans) },
+                        onOpenNearby = { vm.push(Screen.NearbyStops) },
+                        onOpenRoutes = { vm.push(Screen.AllRoutes) }
                     )
                     MainTab.VIAJES -> HistoryTab(onLogin = { vm.push(Screen.Auth) })
                     MainTab.FAVORITOS -> FavoritesTab(
@@ -167,11 +184,12 @@ fun RutaYaApp(vm: AppViewModel = viewModel()) {
             Screen.Plans -> PlanResultsScreen(
                 state = vm.planState,
                 onBack = { vm.pop() },
-                onSelect = { plan -> vm.push(Screen.LiveTrip(plan, UUID.randomUUID().toString())) },
-                onLogin = { vm.push(Screen.Auth) }
+                onSelect = { journey -> vm.push(Screen.LiveTrip(journey, UUID.randomUUID().toString())) },
+                onLogin = { vm.push(Screen.Auth) },
+                onOpenRoute = { id -> vm.push(Screen.RouteInfo(id)) }
             )
             is Screen.LiveTrip -> LiveTripScreen(
-                plan = s.plan, sessionId = s.sessionId,
+                journey = s.journey, sessionId = s.sessionId,
                 originLabel = vm.planState.originLabel,
                 destinationLabel = vm.planState.destinationLabel,
                 onBack = { vm.pop() },
@@ -189,6 +207,37 @@ fun RutaYaApp(vm: AppViewModel = viewModel()) {
                 onLogin = { vm.push(Screen.Auth) }
             )
             is Screen.Info -> InfoScreen(kind = s.kind, onBack = { vm.pop() })
+            Screen.NearbyStops -> NearbyStopsScreen(
+                initialCenter = vm.planState.origin,
+                onBack = { vm.pop() },
+                onOpenStop = { id -> vm.push(Screen.StopDetail(id)) },
+                onOpenRoute = { routeId, stopId -> vm.push(Screen.RouteInfo(routeId, stopId)) }
+            )
+            is Screen.StopDetail -> StopDetailScreen(
+                stopId = s.stopId,
+                onBack = { vm.pop() },
+                onOpenRoute = { routeId, stopId -> vm.push(Screen.RouteInfo(routeId, stopId)) },
+                onUseAsOrigin = { point, name ->
+                    vm.planState.chooseOrigin(point, name)
+                    vm.goHome(); vm.tab = MainTab.INICIO
+                },
+                onUseAsDestination = { point, name ->
+                    vm.planState.chooseDestination(point, name)
+                    vm.planState.query = name
+                    vm.goHome(); vm.tab = MainTab.INICIO
+                }
+            )
+            is Screen.RouteInfo -> RouteInfoScreen(
+                routeId = s.routeId,
+                highlightStopId = s.highlightStopId,
+                onBack = { vm.pop() },
+                onOpenStop = { id -> vm.push(Screen.StopDetail(id)) },
+                onOpenRoute = { id -> vm.push(Screen.RouteInfo(id)) }
+            )
+            Screen.AllRoutes -> AllRoutesScreen(
+                onBack = { vm.pop() },
+                onOpenRoute = { id -> vm.push(Screen.RouteInfo(id)) }
+            )
         }
     }
 }

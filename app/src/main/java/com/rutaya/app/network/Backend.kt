@@ -39,7 +39,7 @@ object Backend {
         method: String, path: String, body: JSONObject? = null, parse: (Any?) -> T
     ): ApiResult<T> {
         val token = Session.token ?: return ApiResult.Error("Inicia sesión para continuar.", unauthorized = true)
-        val result = HttpApi.call(method, path, body, token, parse)
+        val result = HttpApi.call(method, path, body, token, parse = parse)
         if (result is ApiResult.Error && result.unauthorized) Session.logout()
         return result
     }
@@ -139,12 +139,15 @@ object Backend {
         return authed("POST", "favoritos", body) { parseFavorite(jsonObject(it)) }
     }
 
-    /** Guarda como favorito el viaje que se está viendo (ruta + origen + destino). */
-    suspend fun favoritePlan(plan: com.rutaya.app.model.TripPlan, originText: String, destinationText: String): ApiResult<FavoriteItem> =
+    /**
+     * Guarda como favorito el viaje que se está viendo (origen + destino). Con transbordo se guarda la primera
+     * ruta; al abrir el favorito se vuelve a calcular el viaje completo.
+     */
+    suspend fun favoritePlan(journey: com.rutaya.app.model.Journey, originText: String, destinationText: String): ApiResult<FavoriteItem> =
         addFavorite(
-            plan.routeId,
-            (plan.routeName + " → " + destinationText.ifBlank { "destino" }).take(120),
-            originText.take(200), destinationText.take(200), plan.origin, plan.destination
+            journey.first.routeId,
+            (journey.name + " → " + destinationText.ifBlank { "destino" }).take(120),
+            originText.take(200), destinationText.take(200), journey.origin, journey.destination
         )
 
     suspend fun deleteFavorite(id: String): ApiResult<Unit> = authed("DELETE", "favoritos/$id") { }

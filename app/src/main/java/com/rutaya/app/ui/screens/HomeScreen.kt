@@ -453,7 +453,9 @@ fun HomeScreen(
     onOpenSecurity: () -> Unit,
     onOpenHistory: () -> Unit,
     onPickOnMap: (forOrigin: Boolean) -> Unit,
-    onPlansReady: () -> Unit
+    onPlansReady: () -> Unit,
+    onOpenNearby: () -> Unit = {},
+    onOpenRoutes: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -509,6 +511,7 @@ fun HomeScreen(
             }
             PlannerCard(planState, onPickOnMap, onPlansReady)
             SavedPlaceChips(planState)
+            ExploreButtons(onOpenNearby, onOpenRoutes)
             QuickAccess(onOpenFavorites, onOpenSecurity, onOpenHistory)
             Spacer(Modifier.height(24.dp))
         }
@@ -522,23 +525,8 @@ private fun HeaderDecoration(modifier: Modifier) {
         androidx.compose.material3.Icon(
             painterResource(R.drawable.ic_skyline), null,
             Modifier.align(Alignment.TopEnd).padding(top = 52.dp).size(width = 190.dp, height = 95.dp),
-            tint = AccentBlue.copy(alpha = if (isDark) 0.28f else 0.16f)
+            tint = AccentBlue.copy(alpha = if (isDark) 0.22f else 0.10f)
         )
-        androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
-            val w = size.width
-            val h = size.height
-            val path = androidx.compose.ui.graphics.Path().apply {
-                moveTo(w * 0.30f, h * 0.60f)
-                cubicTo(w * 0.52f, h * 0.38f, w * 0.72f, h * 0.80f, w * 1.0f, h * 0.62f)
-            }
-            drawPath(
-                path,
-                brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
-                    listOf(BrandOrange.copy(alpha = 0f), BrandOrange.copy(alpha = 0.55f), BrandOrangeLight.copy(alpha = 0.15f))
-                ),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 6.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
-            )
-        }
     }
 }
 
@@ -561,8 +549,8 @@ private fun TopBar(onNotification: () -> Unit) {
         }
         Box(contentAlignment = Alignment.TopEnd) {
             Box(
-                Modifier.size(52.dp)
-                    .shadow(4.dp, CircleShape)
+                Modifier.size(46.dp)
+                    .shadow(2.dp, CircleShape)
                     .clip(CircleShape)
                     .background(CardSurface)
                     .border(1.dp, DividerColor, CircleShape)
@@ -574,7 +562,6 @@ private fun TopBar(onNotification: () -> Unit) {
                     Modifier.size(24.dp), tint = TextPrimary
                 )
             }
-            Box(Modifier.padding(top = 2.dp, end = 2.dp).size(12.dp).background(BrandOrange, CircleShape))
         }
     }
 }

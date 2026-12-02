@@ -229,8 +229,9 @@ fun PlannerCard(state: PlanState, onPickOnMap: (forOrigin: Boolean) -> Unit, onP
 
             TextButton(
                 onClick = {
-                    state.chooseOrigin(GeoPt(-6.744477, -79.841786), "Origen de prueba")
-                    state.chooseDestination(GeoPt(-6.753506, -79.850855), "Destino de prueba")
+                    // junto a dos paraderos de la Línea Morada B (Ida): sirve para probar la búsqueda
+                    state.chooseOrigin(GeoPt(-6.788000, -79.844900), "Origen de prueba")
+                    state.chooseDestination(GeoPt(-6.779800, -79.875700), "Destino de prueba")
                     state.query = ""
                 },
                 modifier = Modifier.align(Alignment.CenterHorizontally)

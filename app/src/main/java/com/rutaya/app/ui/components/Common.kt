@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -65,10 +66,10 @@ fun formatCost(cost: Double): String =
 @Composable
 fun AppCard(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(22.dp),
+    shape: Shape = RoundedCornerShape(20.dp),
     containerColor: Color = CardSurface,
     borderColor: Color = DividerColor,
-    elevation: Dp = 3.dp,
+    elevation: Dp = 1.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -120,7 +121,7 @@ fun ScreenHeader(
         if (onBack != null) {
             Box(
                 Modifier.size(44.dp)
-                    .shadow(3.dp, CircleShape)
+                    .shadow(2.dp, CircleShape)
                     .clip(CircleShape)
                     .background(CardSurface)
                     .border(1.dp, DividerColor, CircleShape)
@@ -153,7 +154,7 @@ fun PrimaryButton(
     @DrawableRes icon: Int? = null,
     containerColor: Color? = null
 ) {
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(16.dp)
     val bg = when {
         !enabled -> Modifier.background(Color(0xFF94A3B8), shape)
         containerColor != null -> Modifier.background(containerColor, shape)
@@ -163,7 +164,7 @@ fun PrimaryButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.fillMaxWidth().height(height)
-            .then(if (enabled) Modifier.shadow(6.dp, shape, ambientColor = com.rutaya.app.ui.theme.BrandOrange, spotColor = com.rutaya.app.ui.theme.BrandOrange) else Modifier)
+            .then(if (enabled) Modifier.shadow(3.dp, shape, ambientColor = com.rutaya.app.ui.theme.BrandOrange.copy(alpha = 0.35f), spotColor = com.rutaya.app.ui.theme.BrandOrange.copy(alpha = 0.35f)) else Modifier)
             .then(bg),
         shape = shape,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
@@ -176,7 +177,7 @@ fun PrimaryButton(
             androidx.compose.material3.Icon(painterResource(icon), null, Modifier.size(22.dp), tint = Color.White)
             androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
         }
-        Text(text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Text(text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -193,7 +194,7 @@ fun SecondaryButton(
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier,
+        modifier = modifier.then(Modifier.heightIn(min = 48.dp)),
         shape = shape,
         border = BorderStroke(1.dp, DividerColor),
         colors = ButtonDefaults.outlinedButtonColors(contentColor = AccentText)

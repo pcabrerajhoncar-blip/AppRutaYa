@@ -3,6 +3,7 @@ package com.rutaya.app.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
@@ -33,12 +34,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rutaya.app.domain.TripPlanner
-import com.rutaya.app.model.CircuitRoute
 import com.rutaya.app.model.GeoPt
-import com.rutaya.app.model.TripPlan
+import com.rutaya.app.model.Journey
 import com.rutaya.app.network.ApiResult
 import com.rutaya.app.network.Place
-import com.rutaya.app.network.RouteApiClient
 import com.rutaya.app.network.Backend
 import com.rutaya.app.storage.AppSettings
 import com.rutaya.app.storage.Session
@@ -46,6 +45,14 @@ import com.rutaya.app.ui.components.toast
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.rutaya.app.data.TransitRepository
+import com.rutaya.app.domain.ServiceHours
+import com.rutaya.app.ui.components.ChoiceChip
+import com.rutaya.app.ui.components.RouteTag
+import com.rutaya.app.ui.components.SmallBadge
+import com.rutaya.app.ui.components.formatMeters
 import com.rutaya.app.ui.components.AppCard
 import com.rutaya.app.ui.components.MapLine
 import com.rutaya.app.ui.components.MapPin
@@ -63,11 +70,9 @@ import java.util.Locale
 
 private const val RED = 0xFFB91C1C.toInt()
 
-/** Estado compartido del planificador (origen, destino, rutas del servidor y resultados). Vive en el ViewModel. */
+/** Estado compartido del planificador (origen, destino y resultados). Vive en el ViewModel. */
 @Stable
 class PlanState {
-    var routes by mutableStateOf<List<CircuitRoute>>(emptyList())
-    var loading by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
 
     var origin by mutableStateOf<GeoPt?>(null)
@@ -80,21 +85,14 @@ class PlanState {
     var searchingPlaces by mutableStateOf(false)
     var placesMessage by mutableStateOf<String?>(null)
 
-    var plans by mutableStateOf<List<TripPlan>>(emptyList())
+    var plans by mutableStateOf<List<Journey>>(emptyList())
     var message by mutableStateOf<String?>(null)
 
-    /** true mientras se consultan al servidor las rutas cercanas al origen y al destino. */
-    var searching by mutableStateOf(false)
+    /** Orden de los resultados: 0 = más rápida, 1 = menos caminata, 2 = más barata. */
+    var sortMode by mutableStateOf(0)
 
-    suspend fun loadRoutes() {
-        loading = true
-        error = null
-        when (val result = RouteApiClient.getCircuitRoutes()) {
-            is ApiResult.Success -> routes = result.value
-            is ApiResult.Error -> error = result.message
-        }
-        loading = false
-    }
+    /** true mientras se calculan los viajes. */
+    var searching by mutableStateOf(false)
 
     fun chooseOrigin(point: GeoPt, label: String) {
         origin = point
@@ -113,8 +111,8 @@ class PlanState {
     }
 
     /**
-     * Pide al servidor SOLO las rutas con paraderos cerca del origen y del destino (hasta [AppSettings.maxWalkM] m)
-     * y calcula los viajes posibles. Devuelve true si hay al menos uno.
+     * Calcula los viajes posibles (directos o con un transbordo) con las rutas guardadas en el teléfono.
+     * Si aún no hay rutas guardadas, las descarga primero. Devuelve true si hay al menos un viaje.
      */
     suspend fun searchPlans(): Boolean {
         message = null
@@ -125,23 +123,38 @@ class PlanState {
         val maxWalk = AppSettings.maxWalkM
         searching = true
         plans = emptyList()
-        when (val result = RouteApiClient.getNearbyCircuitRoutes(o, d, (maxWalk / TripPlanner.WALK_DETOUR).toInt())) {
-            is ApiResult.Success -> {
-                routes = result.value
-                plans = TripPlanner.plan(o, d, result.value, maxWalk.toDouble())
-                if (plans.isEmpty()) {
-                    message = if (result.value.isEmpty()) {
-                        "Ninguna ruta tiene paraderos a menos de $maxWalk m de tu origen y de tu destino."
-                    } else {
-                        "Hay rutas con paraderos cerca, pero ninguna te sirve en ese sentido o es mejor ir caminando. " +
-                            "Prueba otro origen/destino o aumenta la caminata en Configuración."
-                    }
+        try {
+            val data = TransitRepository.ensure()
+            if (data == null) {
+                message = "Aún no tengo las rutas descargadas. " +
+                    (TransitRepository.lastError ?: "Conéctate a internet e inténtalo de nuevo.")
+                return false
+            }
+            if (data.routes.isEmpty()) {
+                message = "Todavía no hay rutas cargadas en el sistema."
+                return false
+            }
+            val found = withContext(Dispatchers.Default) {
+                TripPlanner.plan(o, d, data.routes, maxWalk.toDouble())
+            }
+            plans = found
+            sortMode = 0
+            if (found.isEmpty()) {
+                val radius = maxWalk / TripPlanner.WALK_DETOUR
+                val nearO = TripPlanner.routesNear(o, data.routes, radius).isNotEmpty()
+                val nearD = TripPlanner.routesNear(d, data.routes, radius).isNotEmpty()
+                message = when {
+                    !nearO && !nearD -> "Ninguna ruta tiene paraderos a menos de $maxWalk m de tu origen ni de tu destino."
+                    !nearO -> "Ninguna ruta tiene paraderos a menos de $maxWalk m de tu origen."
+                    !nearD -> "Ninguna ruta tiene paraderos a menos de $maxWalk m de tu destino."
+                    else -> "Hay rutas cerca, pero ninguna (ni combinando dos) te lleva en ese sentido, o es mejor ir " +
+                        "caminando. Prueba otro punto o aumenta la caminata en Configuración."
                 }
             }
-            is ApiResult.Error -> message = result.message
+            return found.isNotEmpty()
+        } finally {
+            searching = false
         }
-        searching = false
-        return plans.isNotEmpty()
     }
 }
 
@@ -160,6 +173,13 @@ fun PickPointScreen(state: PlanState, forOrigin: Boolean, onBack: () -> Unit, on
     var address by remember { mutableStateOf<String?>(null) }
     var target by remember { mutableStateOf(start) }
     var targetKey by remember { mutableStateOf(0) }
+    // true mientras arrastras el mapa: el pin "se levanta" (como en inDrive) y baja al soltar
+    var moving by remember { mutableStateOf(false) }
+    val lift by androidx.compose.animation.core.animateDpAsState(
+        if (moving) 18.dp else 0.dp,
+        androidx.compose.animation.core.spring(dampingRatio = 0.55f, stiffness = 500f),
+        label = "pinLift"
+    )
 
     // Cuando el mapa deja de moverse (0,6 s), se busca la dirección del punto central.
     LaunchedEffect(center) {
@@ -183,13 +203,24 @@ fun PickPointScreen(state: PlanState, forOrigin: Boolean, onBack: () -> Unit, on
                 modifier = Modifier.fillMaxSize(),
                 lines = emptyList(), pins = pins,
                 fitPoints = listOf(target), fitKey = targetKey,
-                onCenterChanged = { center = it }
+                onCenterChanged = { center = it },
+                showControls = false,
+                onMovingChanged = { moving = it }
             )
 
-            // Marcador fijo: su base queda exactamente en el centro del mapa.
+            // Sombra del pin en el suelo: se achica cuando el pin se levanta.
+            Box(Modifier.align(Alignment.Center).size(0.dp)) {
+                Box(
+                    Modifier.wrapContentSize(unbounded = true)
+                        .size(width = (16 - lift.value / 3).dp, height = 6.dp)
+                        .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.25f), RoundedCornerShape(50))
+                )
+            }
+            // Marcador fijo: su base queda exactamente en el centro del mapa (sube y baja con animación).
             Box(Modifier.align(Alignment.Center).size(0.dp)) {
                 Column(
-                    Modifier.wrapContentSize(align = Alignment.BottomCenter, unbounded = true),
+                    Modifier.wrapContentSize(align = Alignment.BottomCenter, unbounded = true)
+                        .offset(y = -lift),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Column(
@@ -203,7 +234,7 @@ fun PickPointScreen(state: PlanState, forOrigin: Boolean, onBack: () -> Unit, on
                             color = androidx.compose.ui.graphics.Color(0xFFCBD5E1), fontSize = 11.sp
                         )
                         Text(
-                            address ?: "Buscando dirección…",
+                            if (moving) "Suelta para elegir este punto" else address ?: "Buscando dirección…",
                             color = androidx.compose.ui.graphics.Color.White, fontSize = 14.sp,
                             fontWeight = FontWeight.Bold, maxLines = 2
                         )
@@ -270,59 +301,170 @@ fun PickPointScreen(state: PlanState, forOrigin: Boolean, onBack: () -> Unit, on
     }
 }
 
-/** Lista de rutas posibles para ir del origen al destino. */
+/** Lista de viajes posibles para ir del origen al destino, con opciones para ordenarlos. */
 @Composable
-fun PlanResultsScreen(state: PlanState, onBack: () -> Unit, onSelect: (TripPlan) -> Unit, onLogin: () -> Unit) {
+fun PlanResultsScreen(
+    state: PlanState,
+    onBack: () -> Unit,
+    onSelect: (Journey) -> Unit,
+    onLogin: () -> Unit,
+    onOpenRoute: (Int) -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val all = state.plans
+    val fastest = all.minByOrNull { it.totalMinutes }
+    val leastWalk = all.minByOrNull { it.walkMeters }
+    val cheapest = all.filter { it.price != null }.minByOrNull { it.price ?: 0.0 }
+    val sorted = when (state.sortMode) {
+        1 -> all.sortedWith(compareBy<Journey>({ it.walkMeters }, { it.totalMinutes }))
+        2 -> all.sortedWith(compareBy<Journey>({ it.price ?: Double.MAX_VALUE }, { it.totalMinutes }))
+        else -> all.sortedBy { it.totalMinutes }
+    }
     Column(Modifier.fillMaxSize().background(BgScreen).systemBarsPadding()) {
-        ScreenHeader("Rutas disponibles", "Elige la que prefieras", onBack = onBack)
-        if (state.plans.isEmpty()) {
+        ScreenHeader(
+            "Rutas disponibles",
+            if (all.isEmpty()) "Sin resultados" else "${all.size} ${if (all.size == 1) "opción" else "opciones"} · elige la que prefieras",
+            onBack = onBack
+        )
+        if (all.size > 1) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+            ) {
+                ChoiceChip("⚡ Rápida", state.sortMode == 0, { state.sortMode = 0 })
+                ChoiceChip("🚶 Menos caminata", state.sortMode == 1, { state.sortMode = 1 })
+                ChoiceChip("💰 Barata", state.sortMode == 2, { state.sortMode = 2 })
+            }
+        }
+        if (all.isEmpty()) {
             Text(
                 state.message ?: "No hay rutas para mostrar.", color = AccentOrange, fontSize = 14.sp,
                 modifier = Modifier.padding(16.dp)
             )
         }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
-            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
-            items(state.plans) { plan ->
-                PlanCard(plan, onClick = { onSelect(plan) }, onFavorite = {
-                    if (!Session.isLoggedIn) {
-                        toast(context, "Inicia sesión para guardar rutas favoritas.")
-                        onLogin()
-                    } else {
-                        scope.launch {
-                            when (val r = Backend.favoritePlan(plan, state.originLabel, state.destinationLabel)) {
-                                is ApiResult.Success -> toast(context, "Guardada en favoritos ⭐")
-                                is ApiResult.Error -> toast(context, r.message, long = true)
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)
+        ) {
+            items(sorted) { journey ->
+                val badges = ArrayList<String>()
+                if (all.size > 1) {
+                    if (journey === fastest) badges.add("⚡ Más rápida")
+                    if (journey === leastWalk) badges.add("🚶 Menos caminata")
+                    if (journey === cheapest) badges.add("💰 Más barata")
+                }
+                JourneyCard(
+                    journey, badges,
+                    onClick = { onSelect(journey) },
+                    onOpenRoute = onOpenRoute,
+                    onFavorite = {
+                        if (!Session.isLoggedIn) {
+                            toast(context, "Inicia sesión para guardar rutas favoritas.")
+                            onLogin()
+                        } else {
+                            scope.launch {
+                                when (val r = Backend.favoritePlan(journey, state.originLabel, state.destinationLabel)) {
+                                    is ApiResult.Success -> toast(context, "Guardada en favoritos ⭐")
+                                    is ApiResult.Error -> toast(context, r.message, long = true)
+                                }
                             }
                         }
                     }
-                })
+                )
             }
         }
     }
 }
 
+/** Metros a pie "reales" (con las vueltas de las calles), redondeados a 10 m. */
+private fun realWalk(straightM: Double): String = formatMeters(straightM * TripPlanner.WALK_DETOUR)
+
 @Composable
-private fun PlanCard(plan: TripPlan, onClick: () -> Unit, onFavorite: () -> Unit) {
-    AppCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), onClick = onClick) {
+private fun JourneyCard(
+    journey: Journey,
+    badges: List<String>,
+    onClick: () -> Unit,
+    onFavorite: () -> Unit,
+    onOpenRoute: (Int) -> Unit
+) {
+    val data = TransitRepository.data
+    AppCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), onClick = onClick) {
         Column(Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(plan.routeName, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                Text("~${plan.totalMinutes} min", color = com.rutaya.app.ui.theme.AccentText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp)) {
+                    for (leg in journey.legs) RouteTag(leg.routeName, leg.routeColor)
+                }
+                Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(start = 8.dp)) {
+                    Text("${journey.totalMinutes} min", color = com.rutaya.app.ui.theme.AccentText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        journey.price?.let { String.format(Locale.getDefault(), "S/ %.2f", it) } ?: "Precio sin dato",
+                        color = TextSecondary, fontSize = 12.sp
+                    )
+                }
                 TextButton(onClick = onFavorite) { Text("☆", fontSize = 20.sp) }
             }
+            if (badges.isNotEmpty()) {
+                Row(
+                    Modifier.padding(top = 6.dp),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)
+                ) { for (b in badges) SmallBadge(b) }
+            }
             Text(
-                plan.transportType + (plan.price?.let { String.format(Locale.getDefault(), " · S/. %.2f", it) } ?: "") +
-                    " · pasa cada ~${plan.frequencyMin ?: 10} min",
-                color = TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp)
+                "🚶 ${realWalk(journey.walkMeters)} a pie · 🕒 espera ~${journey.waitMinutes} min" +
+                    if (journey.hasTransfer) " · 🔁 1 transbordo" else " · directo",
+                color = TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)
             )
-            Text("1. Camina ${plan.walkToStopM.toInt()} m hasta ${plan.boarding.name}.", color = TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
-            Text("2. Viaja ${plan.stopsCount} paradas hasta ${plan.alighting.name} (~${plan.rideMinutes} min).", color = TextSecondary, fontSize = 13.sp)
-            Text("3. Camina ${plan.walkFromStopM.toInt()} m hasta tu destino.", color = TextSecondary, fontSize = 13.sp)
-            TextButton(onClick = onClick, modifier = Modifier.padding(top = 4.dp)) {
-                Text("Elegir esta ruta →", color = AccentBlue, fontWeight = FontWeight.Bold)
+
+            val first = journey.first
+            Text(
+                "1. Camina ${realWalk(first.walkToStopM)} hasta ${first.boarding.name}.",
+                color = TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp)
+            )
+            var step = 2
+            journey.legs.forEachIndexed { i, leg ->
+                Text(
+                    "${step++}. Toma ${leg.routeName} y baja en ${leg.alighting.name} " +
+                        "(${leg.stopsCount} ${if (leg.stopsCount == 1) "parada" else "paradas"}, ~${leg.rideMinutes} min).",
+                    color = TextSecondary, fontSize = 13.sp
+                )
+                val next = journey.legs.getOrNull(i + 1)
+                if (next != null) {
+                    Text(
+                        "${step++}. Transbordo: camina ${realWalk(leg.walkFromStopM)} hasta ${next.boarding.name}.",
+                        color = TextSecondary, fontSize = 13.sp
+                    )
+                }
+            }
+            Text(
+                "$step. Camina ${realWalk(journey.last.walkFromStopM)} hasta tu destino.",
+                color = TextSecondary, fontSize = 13.sp
+            )
+
+            for (leg in journey.legs) {
+                val route = data?.routeById?.get(leg.routeId) ?: continue
+                if (ServiceHours.isOperating(route) == false) {
+                    Text(
+                        "⚠ ${leg.routeName} no está en servicio a esta hora (${ServiceHours.label(route)}).",
+                        color = AccentOrange, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
+            }
+
+            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                journey.legs.forEachIndexed { i, leg ->
+                    TextButton(onClick = { onOpenRoute(leg.routeId) }) {
+                        Text(
+                            if (journey.hasTransfer) "Ver ruta ${i + 1}" else "Ver recorrido",
+                            color = TextSecondary, fontSize = 12.sp
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onClick) {
+                    Text("Elegir →", color = AccentBlue, fontWeight = FontWeight.Bold)
+                }
             }
         }
     }

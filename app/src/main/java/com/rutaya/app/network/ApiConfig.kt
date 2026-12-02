@@ -6,6 +6,13 @@ package com.rutaya.app.network
  * - Cuando la API esté en la nube: cambia SOLO esta línea por "https://tu-servicio.onrender.com".
  */
 object ApiConfig {
-    const val SERVER = "http://192.168.1.13:8080"
+    const val SERVER = "https://rutayaservice.onrender.com"
     const val API = "$SERVER/api/"
+
+    /**
+     * Clave GRATUITA de CARTO para el mapa estilo Voyager (pídela en https://carto.com/basemaps/apikey,
+     * llega a tu correo en un minuto). Pégala entre las comillas. Si la dejas vacía, la app usa el mapa
+     * estándar de OpenStreetMap.
+     */
+    const val CARTO_KEY = "cb1_5jke_1_206b09d058cd05a71b002ab7"
 }

@@ -23,7 +23,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import com.rutaya.app.ui.components.RouteTag
+import com.rutaya.app.ui.components.WALK_LINE_COLOR
+import com.rutaya.app.ui.theme.CardSurface
+import com.rutaya.app.ui.theme.DividerColor
+import com.rutaya.app.ui.theme.TextMuted
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,8 +65,8 @@ import com.rutaya.app.domain.Geo
 import com.rutaya.app.domain.PathWalker
 import com.rutaya.app.location.Gps
 import com.rutaya.app.model.GeoPt
+import com.rutaya.app.model.Journey
 import com.rutaya.app.model.RouteOption
-import com.rutaya.app.model.TripPlan
 import com.rutaya.app.model.TripRecord
 import com.rutaya.app.storage.TripHistoryManager
 import com.rutaya.app.ui.components.AppCard
@@ -94,8 +107,6 @@ import java.util.Locale
 /** Fases del viaje, en orden. Se guardan por posición para sobrevivir a rotaciones. */
 private enum class Phase { WALK_TO_STOP, WAITING, RIDING, WALK_TO_DEST, ARRIVED }
 
-private const val RED = 0xFFB91C1C.toInt()
-private const val BLUE = 0xFF2563EB.toInt()
 
 private const val BOARDING_RADIUS_M = 30.0
 private const val ALIGHTING_RADIUS_M = 60.0
@@ -113,7 +124,7 @@ private fun fmtM(m: Double): String =
 
 @Composable
 fun LiveTripScreen(
-    plan: TripPlan,
+    journey: Journey,
     sessionId: String,
     originLabel: String,
     destinationLabel: String,
@@ -128,9 +139,24 @@ fun LiveTripScreen(
     var phaseIndex by rememberSaveable { mutableIntStateOf(0) }
     val phase = Phase.entries[phaseIndex]
 
+    // Tramo actual (con transbordo hay dos: cada uno es una combi).
+    var legIndex by rememberSaveable { mutableIntStateOf(0) }
+    val plan = journey.legs[legIndex.coerceIn(0, journey.legs.lastIndex)]
+    val nextLeg = journey.legs.getOrNull(legIndex + 1)
+
     // En simulación: metros recorridos dentro de la fase actual. En modo real: última posición del GPS.
     var legDistance by rememberSaveable { mutableDoubleStateOf(0.0) }
     fun goTo(p: Phase) { phaseIndex = p.ordinal; legDistance = 0.0 }
+
+    /** Al terminar de caminar: si hay transbordo, se pasa a esperar la segunda combi; si no, se llegó. */
+    fun nextLegOrArrive() {
+        if (legIndex < journey.legs.lastIndex) {
+            legIndex++
+            goTo(Phase.WAITING)
+        } else {
+            goTo(Phase.ARRIVED)
+        }
+    }
     var realPosition by rememberSaveable { mutableStateOf<GeoPt?>(null) }
     var speedIndex by rememberSaveable { mutableIntStateOf(1) }
     var follow by rememberSaveable { mutableStateOf(false) }
@@ -146,7 +172,7 @@ fun LiveTripScreen(
     var contacts by remember { mutableStateOf<List<TrustedContact>>(emptyList()) }
     var shareMessage by remember { mutableStateOf<String?>(null) }
     var sharing by remember { mutableStateOf(false) }
-    var alertShown by rememberSaveable { mutableStateOf(false) }
+    var alertShownLeg by rememberSaveable { mutableIntStateOf(-1) }
     var favoriteSaved by rememberSaveable { mutableStateOf(false) }
 
     // ---- Recorridos de cada tramo
@@ -165,11 +191,11 @@ fun LiveTripScreen(
             Phase.ARRIVED -> plan.destination
         }
     } else {
-        realPosition ?: plan.origin
+        realPosition ?: journey.origin
     }
 
     // ---- Simulación: avanza el punto
-    LaunchedEffect(simulate, phase, speedIndex) {
+    LaunchedEffect(simulate, phase, speedIndex, legIndex) {
         if (!simulate) return@LaunchedEffect
         val factor = SPEEDS[speedIndex]
         while (true) {
@@ -186,7 +212,7 @@ fun LiveTripScreen(
                 }
                 Phase.WALK_TO_DEST -> {
                     legDistance += WALK_SPEED_MS * factor * dt
-                    if (legDistance >= walkToDest.totalM) { goTo(Phase.ARRIVED); return@LaunchedEffect }
+                    if (legDistance >= walkToDest.totalM) { nextLegOrArrive(); return@LaunchedEffect }
                 }
                 else -> Unit
             }
@@ -230,13 +256,13 @@ fun LiveTripScreen(
     }
 
     // ---- Modo real: cambio automático de fase según la distancia
-    LaunchedEffect(realPosition, phase) {
+    LaunchedEffect(realPosition, phase, legIndex) {
         if (simulate) return@LaunchedEffect
         val p = realPosition ?: return@LaunchedEffect
         when (phase) {
             Phase.WALK_TO_STOP -> if (Geo.distance(p, plan.boarding.point) <= BOARDING_RADIUS_M) goTo(Phase.WAITING)
             Phase.RIDING -> if (Geo.distance(p, plan.alighting.point) <= ALIGHTING_RADIUS_M) goTo(Phase.WALK_TO_DEST)
-            Phase.WALK_TO_DEST -> if (Geo.distance(p, plan.destination) <= DESTINATION_RADIUS_M) goTo(Phase.ARRIVED)
+            Phase.WALK_TO_DEST -> if (Geo.distance(p, plan.destination) <= DESTINATION_RADIUS_M) nextLegOrArrive()
             else -> Unit
         }
     }
@@ -260,11 +286,14 @@ fun LiveTripScreen(
             notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    LaunchedEffect(getOffNow) {
-        if (getOffNow && !alertShown) {
-            alertShown = true
+    LaunchedEffect(getOffNow, legIndex) {
+        if (getOffNow && alertShownLeg != legIndex) {
+            alertShownLeg = legIndex
             if (AppSettings.vibrate) Notifier.vibrate(context)
-            Notifier.notifyGetOff(context, "¡Prepárate para bajar!", "Bájate en ${plan.alighting.name}.")
+            Notifier.notifyGetOff(
+                context, "¡Prepárate para bajar!",
+                "Bájate en ${plan.alighting.name}." + (nextLeg?.let { " Ahí cambias a ${it.routeName}." } ?: "")
+            )
         }
     }
 
@@ -288,7 +317,7 @@ fun LiveTripScreen(
         }
     }
 
-    val destText = destinationLabel.ifBlank { String.format(Locale.US, "Mi destino (%.5f, %.5f)", plan.destination.lat, plan.destination.lng) }
+    val destText = destinationLabel.ifBlank { String.format(Locale.US, "Mi destino (%.5f, %.5f)", journey.destination.lat, journey.destination.lng) }
 
     fun startSharing() {
         if (sharing) return
@@ -296,7 +325,7 @@ fun LiveTripScreen(
         shareMessage = null
         scope.launch {
             if (shareToken == null) {
-                when (val r = Backend.startShare(plan.routeName, destText, position)) {
+                when (val r = Backend.startShare(journey.name.take(120), destText, position)) {
                     is ApiResult.Success -> { shareToken = r.value.token; shareUrl = r.value.url }
                     is ApiResult.Error -> shareMessage = r.message
                 }
@@ -339,15 +368,20 @@ fun LiveTripScreen(
             detail = "Te faltan ${fmtM(Geo.distance(position, plan.boarding.point))}."
         }
         Phase.WAITING -> {
-            title = "Espera tu combi en ${plan.boarding.name}"
+            title = "Espera ${plan.routeName} en ${plan.boarding.name}"
             detail = "Pasa cada ~${plan.frequencyMin ?: 10} min. Cuando subas, toca «Iniciar viaje»."
         }
         Phase.RIDING -> {
             title = "Vas en la combi"
             detail = (nextStop?.let { "Próximo paradero: ${it.stop.name} (en ${fmtM(it.distanceAlongM - rideProgressM)}). " } ?: "") +
-                "Bájate en ${plan.alighting.name} · faltan $stopsLeft paradas."
+                "Bájate en ${plan.alighting.name} · faltan $stopsLeft paradas." +
+                (if (nextLeg != null) " Ahí cambias de combi." else "")
         }
-        Phase.WALK_TO_DEST -> {
+        Phase.WALK_TO_DEST -> if (nextLeg != null) {
+            title = "Camina al paradero de transbordo"
+            detail = "Ahí tomas ${nextLeg.routeName} en ${nextLeg.boarding.name}. " +
+                "Te faltan ${fmtM(Geo.distance(position, plan.destination))}."
+        } else {
             title = "Camina hacia tu destino"
             detail = "Te faltan ${fmtM(Geo.distance(position, plan.destination))}."
         }
@@ -358,143 +392,220 @@ fun LiveTripScreen(
     }
 
     fun finishTrip() {
-        val steps = "Aborda en ${plan.boarding.name} → desciende en ${plan.alighting.name}"
+        val first = journey.first
+        val last = journey.last
+        val steps = if (journey.hasTransfer) {
+            "Aborda en ${first.boarding.name} → transbordo en ${first.alighting.name} a ${last.routeName} → " +
+                "desciende en ${last.alighting.name}"
+        } else {
+            "Aborda en ${first.boarding.name} → desciende en ${first.alighting.name}"
+        }
         val option = RouteOption(
-            plan.routeId.toString(), plan.routeName, plan.transportType,
-            plan.totalMinutes, plan.price ?: -1.0,
-            (plan.walkToStopM + plan.walkFromStopM).toInt(), null, steps, null,
-            plan.rideMinutes, plan.totalMinutes,
-            plan.boarding.name, plan.boarding.order, plan.alighting.name, plan.alighting.order
+            first.routeId.toString(), journey.name.take(120), first.transportType,
+            journey.totalMinutes, journey.price ?: -1.0,
+            journey.walkMeters.toInt(), null, steps, null,
+            journey.rideMinutes, journey.totalMinutes,
+            first.boarding.name, first.boarding.order, last.alighting.name, last.alighting.order
         )
-        val originText = originLabel.ifBlank { String.format(Locale.US, "Mi origen (%.5f, %.5f)", plan.origin.lat, plan.origin.lng) }
+        val originText = originLabel.ifBlank { String.format(Locale.US, "Mi origen (%.5f, %.5f)", journey.origin.lat, journey.origin.lng) }
         val record = TripRecord.fromRouteOption(sessionId, option, originText, destText, startTime, now(), "Finalizado")
         TripHistoryManager.saveCompletedTrip(context, record)
         Notifier.cancel(context)
         val token = shareToken
         scope.launch {
             if (token != null) { Backend.stopShare(token); shareToken = null }
-            if (record != null && Session.isLoggedIn) Backend.saveTrip(record, plan.routeId)
+            if (record != null && Session.isLoggedIn) Backend.saveTrip(record, journey.first.routeId)
             toast(context, "Viaje finalizado y guardado en tu historial.")
             onGoHome()
         }
     }
 
     // ---- Qué se dibuja
-    val lines = listOf(
-        MapLine(plan.ridePath, RED, 11f),
-        MapLine(listOf(plan.origin, plan.boarding.point), BLUE, 7f, dashed = true),
-        MapLine(listOf(plan.alighting.point, plan.destination), BLUE, 7f, dashed = true)
-    )
-    val pins = ArrayList<MapPin>()
-    for (rs in plan.rideStops) {
-        val kind = when (rs.stop.id) {
-            plan.boarding.id -> PinKind.BOARDING
-            plan.alighting.id -> PinKind.ALIGHTING
-            else -> PinKind.STOP
-        }
-        pins.add(MapPin(rs.stop.point, kind, rs.stop.name))
+    val lines = ArrayList<MapLine>()
+    for (leg in journey.legs) {
+        lines.add(MapLine(leg.ridePath, leg.routeColor, 11f))
+        if (leg.walkToStopM > 1.0) lines.add(MapLine(listOf(leg.origin, leg.boarding.point), WALK_LINE_COLOR, 7f, dashed = true))
+        if (leg.walkFromStopM > 1.0) lines.add(MapLine(listOf(leg.alighting.point, leg.destination), WALK_LINE_COLOR, 7f, dashed = true))
     }
-    pins.add(MapPin(plan.destination, PinKind.DESTINATION, "Tu destino"))
+    val pins = ArrayList<MapPin>()
+    for (leg in journey.legs) {
+        for (rs in leg.rideStops) {
+            val kind = when (rs.stop.id) {
+                leg.boarding.id -> PinKind.BOARDING
+                leg.alighting.id -> PinKind.ALIGHTING
+                else -> PinKind.STOP
+            }
+            pins.add(MapPin(rs.stop.point, kind, rs.stop.name, color = leg.routeColor))
+        }
+    }
+    pins.add(MapPin(journey.destination, PinKind.DESTINATION, "Tu destino"))
     pins.add(MapPin(position, PinKind.USER, "Tú"))
 
+    // ---- Ícono y color de la fase actual
+    val phaseIcon = when (phase) {
+        Phase.WALK_TO_STOP, Phase.WALK_TO_DEST -> R.drawable.ic_walk
+        Phase.WAITING -> R.drawable.ic_clock
+        Phase.RIDING -> R.drawable.ic_bus
+        Phase.ARRIVED -> R.drawable.ic_check_circle
+    }
+    val phaseColor = when (phase) {
+        Phase.WAITING -> AccentOrange
+        Phase.RIDING -> Color(plan.routeColor)
+        Phase.ARRIVED -> AccentGreen
+        else -> AccentBlue
+    }
+
+    // ---- Acción principal de la fase (un solo botón grande)
+    val primaryText: String?
+    val primaryAction: () -> Unit
+    when (phase) {
+        Phase.WALK_TO_STOP -> {
+            primaryText = if (simulate) null else "Ya llegué al paradero"
+            primaryAction = { goTo(Phase.WAITING) }
+        }
+        Phase.WAITING -> {
+            primaryText = "Ya subí a la combi"
+            primaryAction = { goTo(Phase.RIDING) }
+        }
+        Phase.RIDING -> {
+            primaryText = if (simulate) null else "Ya me bajé"
+            primaryAction = { goTo(Phase.WALK_TO_DEST) }
+        }
+        Phase.WALK_TO_DEST -> {
+            primaryText = when {
+                simulate -> null
+                nextLeg != null -> "Llegué al paradero de transbordo"
+                else -> "Ya llegué a mi destino"
+            }
+            primaryAction = { nextLegOrArrive() }
+        }
+        Phase.ARRIVED -> {
+            primaryText = "Finalizar viaje"
+            primaryAction = { finishTrip() }
+        }
+    }
+
+    var menuOpen by remember { mutableStateOf(false) }
+    var moreOptions by rememberSaveable { mutableStateOf(false) }
+
     Column(Modifier.fillMaxSize().background(BgScreen).systemBarsPadding()) {
-        // ---- Mapa (la mitad superior)
+        // ---- Mapa (ocupa todo el espacio libre)
         Box(Modifier.fillMaxWidth().weight(1f)) {
             OsmMap(
                 modifier = Modifier.fillMaxSize(),
                 lines = lines,
                 pins = pins,
-                fitPoints = plan.ridePath + plan.origin + plan.destination,
+                fitPoints = journey.legs.flatMap { it.ridePath } + journey.origin + journey.destination,
                 fitKey = "live",
                 followPoint = if (follow) position else null
             )
-            AppCard(
-                Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(8.dp),
-                shape = RoundedCornerShape(14.dp), elevation = 6.dp
+
+            // Barra superior flotante: volver · ruta actual · favorito · menú
+            Row(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onBack) { Text("Volver", color = AccentBlue, fontSize = 13.sp) }
-                    Column(Modifier.weight(1f)) {
-                        Text(plan.routeName, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                FloatingCircle(onClick = onBack) {
+                    Icon(painterResource(R.drawable.ic_arrow_back), "Volver", Modifier.size(22.dp), tint = TextPrimary)
+                }
+                AppCard(
+                    Modifier.weight(1f).padding(horizontal = 8.dp),
+                    shape = RoundedCornerShape(18.dp), elevation = 6.dp
+                ) {
+                    Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        RouteTag(plan.routeName, plan.routeColor, fontSize = 12)
                         Text(
-                            if (simulate) "Modo simulación" else "GPS en tiempo real",
-                            color = if (simulate) AccentOrange else AccentGreen, fontSize = 11.sp
+                            (if (journey.hasTransfer) "Combi ${legIndex + 1} de ${journey.legs.size} · " else "") +
+                                if (simulate) "Simulación" else "GPS en vivo",
+                            color = if (simulate) AccentOrange else AccentGreen, fontSize = 11.sp,
+                            modifier = Modifier.padding(top = 2.dp, start = 2.dp)
                         )
                     }
-                    FilterChip(
-                        selected = simulate,
-                        onClick = { simulate = !simulate; phaseIndex = 0; legDistance = 0.0 },
-                        label = { Text("Simular", fontSize = 12.sp) }
-                    )
-                    FilterChip(
-                        selected = follow, onClick = { follow = !follow },
-                        modifier = Modifier.padding(start = 4.dp),
-                        label = { Text("Seguirme", fontSize = 12.sp) }
-                    )
-                    TextButton(onClick = {
-                        if (!Session.isLoggedIn) {
-                            toast(context, "Inicia sesión para guardar rutas favoritas.")
-                            onLogin()
-                        } else if (!favoriteSaved) {
-                            scope.launch {
-                                when (val r = Backend.favoritePlan(plan, originLabel, destinationLabel)) {
-                                    is ApiResult.Success -> { favoriteSaved = true; toast(context, "Guardada en favoritos ⭐") }
-                                    is ApiResult.Error -> toast(context, r.message, long = true)
-                                }
+                }
+                FloatingCircle(onClick = {
+                    if (!Session.isLoggedIn) {
+                        toast(context, "Inicia sesión para guardar rutas favoritas.")
+                        onLogin()
+                    } else if (!favoriteSaved) {
+                        scope.launch {
+                            when (val r = Backend.favoritePlan(journey, originLabel, destinationLabel)) {
+                                is ApiResult.Success -> { favoriteSaved = true; toast(context, "Guardada en favoritos ⭐") }
+                                is ApiResult.Error -> toast(context, r.message, long = true)
                             }
                         }
-                    }) { Text(if (favoriteSaved) "⭐" else "☆", fontSize = 20.sp) }
+                    }
+                }) {
+                    Text(if (favoriteSaved) "⭐" else "☆", fontSize = 20.sp, color = TextPrimary)
+                }
+                Box(Modifier.padding(start = 8.dp)) {
+                    FloatingCircle(onClick = { menuOpen = true }) {
+                        Text("⋮", fontSize = 22.sp, color = TextPrimary, fontWeight = FontWeight.Bold)
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text((if (simulate) "✓ " else "") + "Modo simulación") },
+                            onClick = {
+                                simulate = !simulate; phaseIndex = 0; legIndex = 0; legDistance = 0.0
+                                menuOpen = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text((if (follow) "✓ " else "") + "Seguirme en el mapa") },
+                            onClick = { follow = !follow; menuOpen = false }
+                        )
+                        if (simulate) {
+                            DropdownMenuItem(
+                                text = { Text("Velocidad de simulación: x${SPEEDS[speedIndex]}") },
+                                onClick = { speedIndex = (speedIndex + 1) % SPEEDS.size }
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // ---- Panel de instrucciones (la mitad inferior)
+        // ---- Panel inferior: la instrucción actual en grande; lo demás en "Más opciones"
         AppCard(
             Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp), elevation = 10.dp
+            shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp), elevation = 12.dp
         ) {
-            Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()).padding(14.dp)) {
-                Text(title, color = AccentText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Text(detail, color = TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+            Column(
+                Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState())
+                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+            ) {
+                // asa: tocarla muestra u oculta las opciones
+                Box(
+                    Modifier.fillMaxWidth().clickable { moreOptions = !moreOptions }.padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(Modifier.size(width = 42.dp, height = 5.dp).background(DividerColor, RoundedCornerShape(3.dp)))
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(48.dp).background(phaseColor.copy(alpha = 0.15f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(painterResource(phaseIcon), null, Modifier.size(26.dp), tint = phaseColor)
+                    }
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text(title, color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text(detail, color = TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
+                    }
+                }
+
                 if (!simulate && !hasPermission) {
                     Text(
-                        "Sin permiso de ubicación: no se puede seguir tu posición. Usa los botones manuales o el modo simulación.",
-                        color = AccentOrange, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)
+                        "Sin permiso de ubicación: usa los botones o activa el modo simulación en el menú ⋮.",
+                        color = AccentOrange, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)
                     )
                 } else if (!simulate && realPosition == null) {
-                    Text("Esperando señal de GPS…", color = AccentOrange, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-                }
-
-                if (simulate && (phase == Phase.WALK_TO_STOP || phase == Phase.RIDING || phase == Phase.WALK_TO_DEST)) {
-                    Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SecondaryButton(
-                            "Velocidad x${SPEEDS[speedIndex]}", fontSize = 12,
-                            onClick = { speedIndex = (speedIndex + 1) % SPEEDS.size }
-                        )
-                    }
-                }
-
-                when (phase) {
-                    Phase.WALK_TO_STOP -> if (!simulate) {
-                        SecondaryButton(
-                            "Ya llegué al paradero", fontSize = 12,
-                            onClick = { goTo(Phase.WAITING) }, modifier = Modifier.padding(top = 8.dp)
-                        )
-                    }
-                    Phase.WAITING -> PrimaryButton(
-                        "Iniciar viaje", onClick = { goTo(Phase.RIDING) }, height = 46.dp,
-                        icon = R.drawable.ic_bus, modifier = Modifier.padding(top = 8.dp)
-                    )
-                    Phase.RIDING -> SecondaryButton(
-                        "Ya me bajé", fontSize = 12,
-                        onClick = { goTo(Phase.WALK_TO_DEST) }, modifier = Modifier.padding(top = 8.dp)
-                    )
-                    else -> Unit
+                    Text("Esperando señal de GPS…", color = AccentOrange, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
                 }
 
                 if (getOffNow) {
                     AppCard(
-                        Modifier.fillMaxWidth().padding(top = 8.dp),
+                        Modifier.fillMaxWidth().padding(top = 10.dp),
                         containerColor = NoticeBg
                     ) {
                         Text(
@@ -506,36 +617,77 @@ fun LiveTripScreen(
                     }
                 }
 
-                if (phase != Phase.ARRIVED) {
-                    Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SecondaryButton(
-                            if (sharing) "Un momento…" else if (shareToken != null) "Compartiendo ✓" else "Compartir mi viaje",
-                            fontSize = 12, enabled = !sharing,
-                            onClick = { if (shareToken != null) startSharing() else onShareClick() },
+                // acción principal + SOS siempre a la mano
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (primaryText != null) {
+                        PrimaryButton(
+                            primaryText, onClick = primaryAction, height = 52.dp,
+                            containerColor = if (phase == Phase.ARRIVED) AccentGreen else null,
                             modifier = Modifier.weight(1f)
                         )
-                        if (shareToken != null) {
-                            SecondaryButton(
-                                "Dejar de compartir", fontSize = 12,
-                                onClick = {
-                                    val token = shareToken
-                                    shareToken = null
-                                    if (token != null) scope.launch { Backend.stopShare(token) }
-                                    toast(context, "Dejaste de compartir tu ubicación.")
-                                }
-                            )
+                    } else {
+                        Text(
+                            "Simulando… (velocidad x${SPEEDS[speedIndex]})", color = TextMuted, fontSize = 13.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (phase != Phase.ARRIVED) {
+                        Box(
+                            Modifier.size(52.dp)
+                                .background(Color(0xFFDC2626), CircleShape)
+                                .clickable { sendSos() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("SOS", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
                         }
-                        SecondaryButton("🚨 SOS", fontSize = 12, onClick = { sendSos() })
                     }
                 }
 
-                PrimaryButton(
-                    "Finalizar viaje",
-                    onClick = { if (phase == Phase.ARRIVED) finishTrip() else showConfirm = true },
-                    height = 46.dp, icon = R.drawable.ic_check_circle,
-                    containerColor = if (phase == Phase.ARRIVED) AccentGreen else ButtonBg,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
+                TextButton(
+                    onClick = { moreOptions = !moreOptions },
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) {
+                    Text(if (moreOptions) "Menos opciones ▴" else "Más opciones ▾", color = AccentText, fontSize = 13.sp)
+                }
+
+                if (moreOptions) {
+                    Text(
+                        "${journey.name} · ~${journey.totalMinutes} min" +
+                            (journey.price?.let { String.format(Locale.getDefault(), " · S/ %.2f", it) } ?: ""),
+                        color = TextMuted, fontSize = 12.sp
+                    )
+                    if (phase != Phase.ARRIVED) {
+                        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SecondaryButton(
+                                if (sharing) "Un momento…" else if (shareToken != null) "Compartiendo ✓" else "Compartir mi viaje",
+                                fontSize = 13, enabled = !sharing,
+                                onClick = { if (shareToken != null) startSharing() else onShareClick() },
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (shareToken != null) {
+                                SecondaryButton(
+                                    "Dejar de compartir", fontSize = 13,
+                                    onClick = {
+                                        val token = shareToken
+                                        shareToken = null
+                                        if (token != null) scope.launch { Backend.stopShare(token) }
+                                        toast(context, "Dejaste de compartir tu ubicación.")
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        SecondaryButton(
+                            "Finalizar viaje", fontSize = 13,
+                            onClick = { showConfirm = true },
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -559,7 +711,7 @@ fun LiveTripScreen(
 
     if (showShare) {
         val link = shareUrl ?: ""
-        val text = "Hola, estoy viajando en ${plan.routeName} con RutaYa. Sigue mi viaje en tiempo real aquí: $link"
+        val text = "Hola, estoy viajando en ${journey.name} con RutaYa. Sigue mi viaje en tiempo real aquí: $link"
         AlertDialog(
             onDismissRequest = { showShare = false },
             title = { Text("Enviar mi viaje por WhatsApp") },
@@ -609,4 +761,16 @@ fun LiveTripScreen(
             dismissButton = { TextButton(onClick = { showConfirm = false }) { Text("Seguir viajando") } }
         )
     }
+}
+
+/** Botón redondo flotante sobre el mapa (volver, favorito, menú). */
+@Composable
+private fun FloatingCircle(onClick: () -> Unit, content: @Composable () -> Unit) {
+    Box(
+        Modifier.size(46.dp)
+            .shadow(6.dp, CircleShape)
+            .background(CardSurface, CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) { content() }
 }
